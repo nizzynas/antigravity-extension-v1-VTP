@@ -7,6 +7,8 @@ webpack.config.js
 .gitignore
 .env
 *.vsix
+test/
+docs/
 
 # All node_modules are webpack-bundled into dist/extension.js
 node_modules/**

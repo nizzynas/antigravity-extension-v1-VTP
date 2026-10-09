@@ -1,30 +1,10 @@
 #!/usr/bin/env node
-/**
- * Apply VTP integration patch to the locally installed Claude Code extension.
- *
- * Usage:
- *   node tools/patch-claude-code.js
- *   CLAUDE_CODE_EXT_DIR=<path> node tools/patch-claude-code.js
- *
- * What it does:
- *   1. Locates Claude Code extension dir (~/.antigravity/extensions/anthropic.claude-code-*).
- *   2. Backs up extension.js, webview/index.js, package.json into a timestamped folder.
- *   3. Applies regex-anchored patches that add two commands:
- *        - claude-code.injectPromptVTP(text, submit?)   →  insert text into composer (and submit by default)
- *        - claude-code.submitVTP()                      →  submit whatever's already in the composer
- *   4. Writes a marker file (.vtp-patched.json) recording version + sha + backup dir.
- *
- * Idempotent: re-running with no Claude updates is a no-op.
- *
- * Reload the IDE window (Developer: Reload Window) AFTER patching for the new
- * commands to register.
- */
 
 const fs   = require('fs');
 const path = require('path');
 const {
   findClaudeCodeExtDir, extensionFiles, sha256,
-  PATCHES, applyPatches, patchPackageJson, patchStatus,
+  PATCHES, PATCH_SCHEMA_VERSION, applyPatches, patchPackageJson, patchStatus,
 } = require('./claude-code-patch');
 
 function ts() {
@@ -38,17 +18,21 @@ function exitErr(msg, code = 1) {
   process.exit(code);
 }
 
+function markerSchemaVersion(f) {
+  return JSON.parse(fs.readFileSync(f.marker, 'utf-8')).patchSchemaVersion ?? 1;
+}
+
 function autoUnpatchIfNeeded(f) {
   if (!fs.existsSync(f.marker)) return false;
   const backups = fs.existsSync(f.backupDir)
     ? fs.readdirSync(f.backupDir).filter(n => fs.statSync(path.join(f.backupDir, n)).isDirectory()).sort().reverse()
     : [];
   if (backups.length === 0) {
-    console.log('  (force): marker exists but no backup found — proceeding without unpatch');
+    console.log('  marker exists but no backup found — proceeding without unpatch');
     return false;
   }
   const latest = path.join(f.backupDir, backups[0]);
-  console.log('  (force): restoring from backup ' + backups[0] + ' before re-patching');
+  console.log('  restoring from backup ' + backups[0] + ' before re-patching');
   const restore = [
     [path.join(latest, 'extension.js'), f.extJs],
     [path.join(latest, 'webview', 'index.js'), f.wvJs],
@@ -57,7 +41,6 @@ function autoUnpatchIfNeeded(f) {
   for (const [src, dst] of restore) {
     if (fs.existsSync(src)) fs.copyFileSync(src, dst);
   }
-  // Move the old marker aside so the marker check below sees a clean state
   const stale = f.marker.replace(/\.json$/, '.replaced-' + Date.now() + '.json');
   fs.renameSync(f.marker, stale);
   return true;
@@ -79,13 +62,14 @@ function main() {
   if (force && fs.existsSync(f.marker)) {
     console.log('--force passed: rolling back to original before re-patching');
     autoUnpatchIfNeeded(f);
+  } else if (fs.existsSync(f.marker) && markerSchemaVersion(f) < PATCH_SCHEMA_VERSION) {
+    console.log('Patch schema v' + markerSchemaVersion(f) + ' → v' + PATCH_SCHEMA_VERSION + ': rolling back to original before re-patching');
+    autoUnpatchIfNeeded(f);
   }
 
-  // Idempotency check via marker
   if (fs.existsSync(f.marker)) {
     const marker = JSON.parse(fs.readFileSync(f.marker, 'utf-8'));
     if (marker.version === version) {
-      // Re-verify the patches are actually present
       const extJs = fs.readFileSync(f.extJs, 'utf-8');
       const wvJs  = fs.readFileSync(f.wvJs,  'utf-8');
       let allApplied = true;
@@ -105,12 +89,10 @@ function main() {
     }
   }
 
-  // Read originals
   const origExtJs = fs.readFileSync(f.extJs, 'utf-8');
   const origWvJs  = fs.readFileSync(f.wvJs,  'utf-8');
   const origPkg   = fs.readFileSync(f.pkgJson, 'utf-8');
 
-  // Verify anchors before touching anything
   console.log('\nVerifying patch anchors...');
   for (const [name, patch] of Object.entries(PATCHES)) {
     if (patch.json) { console.log('  ' + name + ': (json file, structured edit)'); continue; }
@@ -122,7 +104,6 @@ function main() {
     }
   }
 
-  // Backup
   const backupSubdir = path.join(f.backupDir, ts());
   fs.mkdirSync(backupSubdir, { recursive: true });
   fs.mkdirSync(path.join(backupSubdir, 'webview'), { recursive: true });
@@ -131,25 +112,20 @@ function main() {
   fs.copyFileSync(f.pkgJson, path.join(backupSubdir, 'package.json'));
   console.log('\nBackup: ' + backupSubdir);
 
-  // Apply
-  const { extJs, wvJs, results } = applyPatches(f, PATCHES);
+  const { extJs, wvJs, results } = applyPatches(f);
   console.log('\nPatch results:');
   for (const r of results) console.log('  ' + r.name + ': ' + r.status);
 
   const pkgPatch = patchPackageJson(f);
   console.log('  pkgJson_cmds: ' + (pkgPatch.changed ? 'applied' : 'already-applied'));
 
-  // Write
   fs.writeFileSync(f.extJs, extJs, 'utf-8');
   fs.writeFileSync(f.wvJs,  wvJs,  'utf-8');
   if (pkgPatch.changed) fs.writeFileSync(f.pkgJson, pkgPatch.content, 'utf-8');
 
-  // Verify package.json still parses
   try { JSON.parse(fs.readFileSync(f.pkgJson, 'utf-8')); }
   catch (e) { exitErr('package.json is no longer valid JSON after patching: ' + e.message); }
 
-  // Marker
-  const { PATCH_SCHEMA_VERSION } = require('./claude-code-patch');
   const marker = {
     version,
     patchSchemaVersion: PATCH_SCHEMA_VERSION,

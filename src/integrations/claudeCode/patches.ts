@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
 
-export const PATCH_SCHEMA_VERSION = 9;
+export const PATCH_SCHEMA_VERSION = 10;
 
 export const EXT_ROOTS: string[] = [
   path.join(os.homedir(), '.antigravity-ide', 'extensions'),
